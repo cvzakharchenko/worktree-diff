@@ -45,10 +45,19 @@ class DiffOpener(
             !existingProcessor.isDisposedByUs &&
             signature == currentSignature
         ) {
-            runWithWriteIntent {
-                existingProcessor.setCurrentRequest(selectedIndex)
+            // Defer the editor interaction so any pending VFS document reloads drain
+            // first. Opening synchronously inside the tree-selection event can let a
+            // reloadFromDisk interleave with the editor's soft-wrap recalculation and
+            // trip the platform "race condition at soft wraps recalculation" assertion.
+            runLaterOnEdt {
+                if (currentDiffFile !== existingFile || existingProcessor.isDisposedByUs) {
+                    return@runLaterOnEdt
+                }
+                runWithWriteIntent {
+                    existingProcessor.setCurrentRequest(selectedIndex)
+                }
+                FileEditorManager.getInstance(project).openFile(existingFile, false)
             }
-            FileEditorManager.getInstance(project).openFile(existingFile, false)
             return
         }
 
@@ -79,7 +88,20 @@ class DiffOpener(
         currentDiffFile = diffFile
         currentSignature = signature
         onSelectedEntryChanged(entries[selectedIndex].relativePath)
-        FileEditorManager.getInstance(project).openFile(diffFile, false)
+        runLaterOnEdt {
+            if (currentDiffFile !== diffFile) {
+                return@runLaterOnEdt
+            }
+            FileEditorManager.getInstance(project).openFile(diffFile, false)
+        }
+    }
+
+    private fun runLaterOnEdt(action: () -> Unit) {
+        ApplicationManager.getApplication().invokeLater {
+            if (!project.isDisposed) {
+                action()
+            }
+        }
     }
 
     fun notifyEntriesChanged(relativePaths: Set<String>) {
