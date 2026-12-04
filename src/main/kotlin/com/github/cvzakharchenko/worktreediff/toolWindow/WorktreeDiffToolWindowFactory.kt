@@ -56,7 +56,7 @@ private class WorktreeDiffPanel(
     private val comparisonService: WorktreeComparisonService = WorktreeComparisonService(),
     private val diffOpener: DiffOpener = project.service<DiffOpener>(),
 ) {
-    private val fileTree = ComparisonTreePanel(project, ::openSelectedDiff)
+    private val fileTree = ComparisonTreePanel(project, ::openSelectedDiff, diffOpener::updateOrder)
     private val worktreeModel = DefaultComboBoxModel<WorktreeInfo>()
     private val worktreeComboBox = ComboBox(worktreeModel).apply {
         toolTipText = "Select worktree to compare"
@@ -335,8 +335,8 @@ private class WorktreeDiffPanel(
     }
 
     private fun openSelectedDiff() {
-        val index = fileTree.selectedVisibleIndex()
-        val entries = fileTree.visibleEntries()
+        val index = fileTree.selectedEntryIndex()
+        val entries = fileTree.entriesInTreeOrder
         if (index !in entries.indices) {
             return
         }

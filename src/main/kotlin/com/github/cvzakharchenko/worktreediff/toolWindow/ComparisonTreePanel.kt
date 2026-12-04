@@ -29,8 +29,10 @@ import javax.swing.tree.TreeSelectionModel
 internal class ComparisonTreePanel(
     private val project: Project,
     private val onOpenDiff: () -> Unit,
+    private val onOrderChanged: (List<FileComparison>) -> Unit,
 ) {
-    private var entries: List<FileComparison> = emptyList()
+    var entriesInTreeOrder: List<FileComparison> = emptyList()
+        private set
     private var filePathsByRelativePath: Map<String, FilePath> = emptyMap()
     private var entriesByAbsolutePath: Map<Path, FileComparison> = emptyMap()
     private var suppressSelectionOpen = false
@@ -68,8 +70,7 @@ internal class ComparisonTreePanel(
         tree.emptyText.text = message
     }
 
-    fun setEntries(newEntries: List<FileComparison>) {
-        entries = newEntries
+    fun setEntries(entries: List<FileComparison>) {
         filePathsByRelativePath = entries.associate { entry ->
             entry.relativePath to filePathFactory.createFilePath(entry.leftPath, false)
         }
@@ -82,19 +83,12 @@ internal class ComparisonTreePanel(
         tree.isEnabled = enabled
     }
 
-    fun clear() {
-        entries = emptyList()
-        filePathsByRelativePath = emptyMap()
-        entriesByAbsolutePath = emptyMap()
-        rebuildTreeModel()
-    }
+    fun clear() = setEntries(emptyList())
 
-    fun selectedVisibleIndex(): Int {
+    fun selectedEntryIndex(): Int {
         val entry = singleSelectedEntry() ?: return -1
-        return entries.indexOfFirst { it.relativePath == entry.relativePath }
+        return entriesInTreeOrder.indexOf(entry)
     }
-
-    fun visibleEntries(): List<FileComparison> = entries
 
     fun titleActions(): List<AnAction> {
         val commonActions = CommonActionsManager.getInstance()
@@ -121,8 +115,10 @@ internal class ComparisonTreePanel(
         )
         withSelectionOpenSuppressed {
             tree.updateTreeModel(model, ChangesTree.DO_NOTHING)
+            entriesInTreeOrder = entriesUnder(tree.root).distinctBy { it.relativePath }.toList()
             tree.expandAll()
         }
+        onOrderChanged(entriesInTreeOrder)
     }
 
     private fun singleSelectedEntry(): FileComparison? {
@@ -132,50 +128,26 @@ internal class ComparisonTreePanel(
         }
 
         val node = paths[0].lastPathComponent as? ChangesBrowserNode<*> ?: return null
-        if (node.childCount != 0) {
-            return null
-        }
+        return entryForLeaf(node)
+    }
 
+    private fun entryForLeaf(node: ChangesBrowserNode<*>): FileComparison? {
+        if (!node.isLeaf) return null
         val filePath = node.userObject as? FilePath ?: return null
         return entriesByAbsolutePath[filePath.normalizedAbsolutePath()]
     }
 
-    private fun collectSelectedEntries(): List<FileComparison> {
-        val paths = tree.selectionPaths ?: return emptyList()
-        val seen = LinkedHashSet<String>()
-        val selectedEntries = mutableListOf<FileComparison>()
+    private fun entriesUnder(node: ChangesBrowserNode<*>): Sequence<FileComparison> =
+        node.preorderEnumeration().asSequence()
+            .filterIsInstance<ChangesBrowserNode<*>>()
+            .mapNotNull(::entryForLeaf)
 
-        for (path in paths) {
-            val node = path.lastPathComponent as? ChangesBrowserNode<*> ?: continue
-            collectEntriesUnder(node, seen, selectedEntries)
-        }
-
-        return selectedEntries
-    }
-
-    private fun collectEntriesUnder(
-        root: ChangesBrowserNode<*>,
-        seen: MutableSet<String>,
-        selectedEntries: MutableList<FileComparison>,
-    ) {
-        val stack = ArrayDeque<ChangesBrowserNode<*>>()
-        stack.addLast(root)
-        while (stack.isNotEmpty()) {
-            val current = stack.removeLast()
-            if (current.childCount == 0) {
-                val filePath = current.userObject as? FilePath ?: continue
-                val entry = entriesByAbsolutePath[filePath.normalizedAbsolutePath()] ?: continue
-                if (seen.add(entry.relativePath)) {
-                    selectedEntries.add(entry)
-                }
-            } else {
-                for (i in 0 until current.childCount) {
-                    val child = current.getChildAt(i) as? ChangesBrowserNode<*> ?: continue
-                    stack.addLast(child)
-                }
-            }
-        }
-    }
+    private fun collectSelectedEntries(): List<FileComparison> =
+        tree.selectionPaths.orEmpty().asSequence()
+            .mapNotNull { it.lastPathComponent as? ChangesBrowserNode<*> }
+            .flatMap(::entriesUnder)
+            .distinctBy { it.relativePath }
+            .toList()
 
     private fun installPopupActions() {
         val group = DefaultActionGroup().apply {
@@ -220,7 +192,6 @@ internal class ComparisonTreePanel(
 
         override fun setSelected(event: AnActionEvent, state: Boolean) {
             tree.groupingSupport.set(groupingKey, state)
-            rebuildTreeModel()
         }
     }
 
